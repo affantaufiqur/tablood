@@ -30,6 +30,7 @@ priv fn cancel(st: Ref) needs { Mac, std.Unsafe } {
     Foundation.cancel_performs(Foundation.object_class(), s.controller)
     hide_panel(st)
     clear_items(st)
+    later(st, c"trim:", 1.0)
 }
 
 /// Stops taking keys and queues the switch, so the tap can return at once.

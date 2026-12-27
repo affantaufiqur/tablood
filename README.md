@@ -50,6 +50,18 @@ A quick press switches to the previous window and does not show the panel.
 All settings are in the menu bar menu: shortcut (Option, Command or Control with Tab), one row per
 window or per app, panel size, panel delay, which windows to include, and open at login.
 
+## Speed and memory
+
+Measured on an Apple silicon MacBook Air with up to 12 rows, medium size, after the first use:
+
+| | |
+|---|---|
+| Open the panel and draw it | about 5 ms |
+| Move the selection | about 1 ms |
+| Memory after use | about 15 MB, most of it AppKit |
+
+The panel waits 0.1 seconds before it shows. To remove the wait, set Show After to No Delay.
+
 ## Limits
 
 - macOS lists only the windows on the current Space. An app with windows only on other Spaces, or in

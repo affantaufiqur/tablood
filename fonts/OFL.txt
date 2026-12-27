@@ -1,5 +1,6 @@
 OpenMonoKinky-Regular.ttf and OpenMono-Bold.ttf are the openmono-kinky-400 and openmono-brand-700
-WOFF2 files from https://github.com/anomalyco/blood, changed to TrueType with no other edits.
+WOFF2 files from https://github.com/anomalyco/blood, changed to TrueType. A "meta" table names their languages, so that macOS
+does not work them out at each start.
 They are subsets of OpenMono, https://github.com/anomalyco/openmono.
 
 Copyright (c) 2015-2026, Renzhi Li (aka. Belleve Invis, belleve@typeof.net)

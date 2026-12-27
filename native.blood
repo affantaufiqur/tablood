@@ -16,6 +16,7 @@ pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
 
 pub extern service Runtime {
     fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn give_back(zone: u64, goal: u64) -> u64 = "malloc_zone_pressure_relief"
     fn pool_push() -> u64 = "objc_autoreleasePoolPush"
     fn pool_pop(pool: u64) = "objc_autoreleasePoolPop"
     fn class_new(parent: Obj, name: std.ffi.CStr, extra: u64) -> Obj = "objc_allocateClassPair"
@@ -101,7 +102,8 @@ pub extern service AppKit {
     @objc_class("NSPanel") fn panel_class() -> Obj
     @objc_class("NSScreen") fn screen_class() -> Obj
     @objc_class("NSView") fn view_class() -> Obj
-    @objc_class("NSGradient") fn gradient_class() -> Obj
+    @objc_class("CAGradientLayer") fn gradient_class() -> Obj
+    @objc_class("NSGraphicsContext") fn context_class() -> Obj
     @objc_class("NSTrackingArea") fn tracking_class() -> Obj
     @objc_class("NSColor") fn color_class() -> Obj
     @objc_class("NSFont") fn font_class() -> Obj
@@ -151,6 +153,7 @@ pub extern service AppKit {
     @objc("setLevel:") fn set_level(w: Obj, level: i64)
     @objc("setOpaque:") fn set_opaque(w: Obj, v: bool)
     @objc("setBackgroundColor:") fn set_background(w: Obj, c: Obj)
+    @objc("setDepthLimit:") fn set_depth(w: Obj, depth: i32)
     @objc("setHasShadow:") fn set_shadow(w: Obj, v: bool)
     @objc("invalidateShadow") fn invalidate_shadow(w: Obj)
     @objc("setHidesOnDeactivate:") fn set_hides(w: Obj, v: bool)
@@ -160,13 +163,23 @@ pub extern service AppKit {
     @objc("setContentView:") fn set_content(w: Obj, v: Obj)
     @objc("setFrame:display:") fn set_frame_display(w: Obj, move r: Rect, display: bool)
     @objc("orderFrontRegardless") fn order_front(w: Obj)
-    @objc("orderOut:") fn order_out(w: Obj, sender: Option<Obj>)
     @objc("close") fn close(w: Obj)
     @objc("mainScreen") fn main_screen(cls: Obj) -> Option<Obj>
     @objc("visibleFrame") fn visible_frame(s: Obj) -> Rect
 
     @objc("initWithFrame:") fn view_init(o: Obj, move r: Rect) -> Obj
+    @objc("setAutoresizingMask:") fn set_autoresizing(v: Obj, mask: u64)
+    @objc("addSubview:") fn add_subview(v: Obj, sub: Obj)
     @objc("setNeedsDisplay:") fn set_needs_display(v: Obj, on: bool)
+    @objc("setNeedsDisplayInRect:") fn set_needs_display_in(v: Obj, move r: Rect)
+    @objc("needsToDrawRect:") fn needs_to_draw(v: Obj, move r: Rect) -> bool
+    @objc("setWantsLayer:") fn set_wants_layer(v: Obj, on: bool)
+    @objc("setLayer:") fn set_layer(v: Obj, layer: Obj)
+    @objc("setColors:") fn set_colors(layer: Obj, colors: Obj)
+    @objc("setStartPoint:") fn set_start(layer: Obj, move p: Point)
+    @objc("setEndPoint:") fn set_end(layer: Obj, move p: Point)
+    @objc("setBorderWidth:") fn set_border_width(layer: Obj, w: f64)
+    @objc("setBorderColor:") fn set_border_color(layer: Obj, c: Obj)
     @objc("initWithRect:options:owner:userInfo:")
     fn tracking_init(o: Obj, move r: Rect, options: u64, owner: Obj, info: Option<Obj>) -> Obj
     @objc("addTrackingArea:") fn add_tracking(v: Obj, t: Obj)
@@ -174,13 +187,11 @@ pub extern service AppKit {
     @objc("convertPoint:fromView:") fn convert_point(v: Obj, move p: Point, from_view: Option<Obj>) -> Point
 
     @objc("colorWithSRGBRed:green:blue:alpha:") fn rgb(cls: Obj, r: f64, g: f64, b: f64, a: f64) -> Obj
-    @objc("initWithStartingColor:endingColor:") fn gradient_init(o: Obj, start: Obj, end: Obj) -> Obj
-    @objc("drawInRect:angle:") fn draw_gradient(g: Obj, move r: Rect, angle: f64)
+    @objc("CGColor") fn cg_color(c: Obj) -> Obj
     @objc("setFill") fn set_fill(c: Obj)
     @objc("fontWithName:size:") fn named_font(cls: Obj, name: Obj, size: f64) -> Option<Obj>
     @objc("monospacedSystemFontOfSize:weight:") fn mono_font(cls: Obj, size: f64, weight: f64) -> Obj
     @objc("bezierPath") fn path(cls: Obj) -> Obj
-    @objc("bezierPathWithRect:") fn rect_path(cls: Obj, move r: Rect) -> Obj
     @objc("moveToPoint:") fn move_to(p: Obj, move at: Point)
     @objc("lineToPoint:") fn line_to(p: Obj, move at: Point)
     @objc("closePath") fn close_path(p: Obj)
@@ -189,6 +200,10 @@ pub extern service AppKit {
     @objc("setAlignment:") fn set_alignment(p: Obj, a: i64)
     @objc("sizeWithAttributes:") fn text_size(s: Obj, attrs: Obj) -> Point
     @objc("drawInRect:withAttributes:") fn draw_text(s: Obj, move r: Rect, attrs: Obj)
+    @objc("currentContext") fn context(cls: Obj) -> Option<Obj>
+    @objc("CGImageForProposedRect:context:hints:")
+    fn image_at(i: Obj, mut r: Rect, context: Option<Obj>, hints: Option<Obj>) -> Option<Obj>
+    @objc("initWithCGImage:size:") fn image_init(o: Obj, image: Obj, move size: Point) -> Obj
     @objc("drawInRect:fromRect:operation:fraction:respectFlipped:hints:")
     fn draw_image(i: Obj, move to: Rect, move src: Rect, op: u64, alpha: f64, flipped: bool, hints: Option<Obj>)
 }

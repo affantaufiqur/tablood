@@ -28,6 +28,21 @@ priv fn color(hex: u32) -> Obj needs { Mac, std.Unsafe } {
     AppKit.rgb(AppKit.color_class(), r, g, b, 1.0)
 }
 
+/// The black ground: a thin rule at the edge, and a faint red glow that fades from the top left. The
+/// window server draws it, so it takes no time or memory here.
+priv fn ground_layer() -> Obj needs { Mac, std.Unsafe } {
+    let layer = fresh(AppKit.gradient_class())
+    let colors = fresh(Foundation.array_class())
+    Foundation.add(colors, AppKit.cg_color(color(GLOW)))
+    Foundation.add(colors, AppKit.cg_color(color(GROUND)))
+    AppKit.set_colors(layer, colors)
+    AppKit.set_start(layer, Point { x: 0.0, y: 1.0 })
+    AppKit.set_end(layer, Point { x: 0.9, y: 0.0 })
+    AppKit.set_border_width(layer, 1.0)
+    AppKit.set_border_color(layer, AppKit.cg_color(color(RULE)))
+    layer
+}
+
 /// Creates the panel. It never becomes active, so the app in front keeps its focus.
 priv fn make_panel(st: Ref) -> Panel needs { Mac, std.Unsafe } {
     let zero = Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }
@@ -35,6 +50,8 @@ priv fn make_panel(st: Ref) -> Panel needs { Mac, std.Unsafe } {
     AppKit.set_release_on_close(p, false)
     AppKit.set_level(p, 101)
     AppKit.set_background(p, color(GROUND))
+    // 8 bits per colour. The default on a wide-gamut screen takes twice the memory and time.
+    AppKit.set_depth(p, 520)
     AppKit.set_shadow(p, true)
     AppKit.set_hides(p, false)
     AppKit.set_animation(p, 2)
@@ -43,11 +60,17 @@ priv fn make_panel(st: Ref) -> Panel needs { Mac, std.Unsafe } {
 
     let v = AppKit.view_init(Foundation.alloc(Runtime.class_named(c"TabloodView")), zero)
     let _ = Runtime.ivar_set(v, c"st", st)
+    AppKit.set_autoresizing(v, 2 | 16)
     // Pointer moves, always, over whatever part is visible.
     let track = AppKit.tracking_init(Foundation.alloc(AppKit.tracking_class()), zero, 0x2 | 0x80 | 0x200, v, .None)
     AppKit.add_tracking(v, track)
     Foundation.release(track)
-    AppKit.set_content(p, v)
+    let back = AppKit.view_init(Foundation.alloc(AppKit.view_class()), zero)
+    AppKit.set_layer(back, ground_layer())
+    AppKit.set_wants_layer(back, true)
+    AppKit.add_subview(back, v)
+    AppKit.set_content(p, back)
+    Foundation.release(back)
     Foundation.release(v)
 
     Panel { window: p, view: v }
@@ -86,17 +109,23 @@ pub fn hide_panel(st: Ref) needs { Mac, std.Unsafe } {
     let .Some(p) = s.panel else { return }
     s.panel = .None
     st.write(s)
-    AppKit.order_out(p.window, .None)
     AppKit.close(p.window)
     Foundation.release(p.window)
 }
 
 pub fn select(st: Ref, sel: u64) needs { Mac, std.Unsafe } {
     let s = st.read()
+    let old = s
     s.sel = sel
     s.top = scroll_top(s.top, sel, s.visible, s.count)
     st.write(s)
-    redraw(s)
+    if s.top != old.top || old.sel < s.top {
+        redraw(s)
+    } else if s.panel is .Some(p) {
+        let m = metrics(s.set.size)
+        AppKit.set_needs_display_in(p.view, row_rect(m, old.sel, s.top))
+        AppKit.set_needs_display_in(p.view, row_rect(m, sel, s.top))
+    }
 }
 
 pub fn redraw(s: State) needs { Mac, std.Unsafe } {
@@ -112,15 +141,6 @@ priv fn text_attrs(font: Obj, color: Obj, align: i64) -> Obj needs { Mac, std.Un
     Foundation.put(d, color, ns("NSColor"))
     Foundation.put(d, p, ns("NSParagraphStyle"))
     d
-}
-
-/// The black ground: a thin rule at the edge, and a faint red glow that fades from the top left.
-priv fn draw_ground(w: f64, h: f64) needs { Mac, std.Unsafe } {
-    AppKit.set_fill(color(RULE))
-    AppKit.fill(AppKit.rect_path(AppKit.path_class(), Rect { x: 0.0, y: 0.0, w, h }))
-    let glow = AppKit.gradient_init(Foundation.alloc(AppKit.gradient_class()), color(GLOW), color(GROUND))
-    AppKit.draw_gradient(glow, Rect { x: 1.0, y: 1.0, w: w - 2.0, h: h - 2.0 }, 30.0)
-    Foundation.release(glow)
 }
 
 /// Fills `r` like a rubber stamp, with an uneven ink edge. `seed` picks the shape.
@@ -152,24 +172,35 @@ priv fn draw_stamp(r: Rect, seed: u64) needs { Mac, std.Unsafe } {
     AppKit.fill(p)
 }
 
-/// Draws the visible rows. Icons are loaded here, so rows never seen never load one.
-pub fn draw(st: Ref) needs { Mac, std.Unsafe } {
+/// The app's icon at the size it is drawn. The full icon has sizes up to 1024 pixels and is slow to draw.
+priv fn small_icon(app: Obj, side: f64) -> Option<Obj> needs { Mac, std.Unsafe } {
+    let .Some(full) = AppKit.app_icon(app) else { return .None }
+    let r = Rect { x: 0.0, y: 0.0, w: side, h: side }
+    let .Some(image) = AppKit.image_at(full, mut r, AppKit.context(AppKit.context_class()), .None) else { return .None }
+    .Some(AppKit.image_init(Foundation.alloc(AppKit.image_class()), image, Point { x: side, y: side }))
+}
+
+/// Draws the visible rows that changed. Icons are loaded here, so rows never seen never load one.
+pub fn draw(st: Ref, view: Obj) needs { Mac, std.Unsafe } {
     let s = st.read()
     let m = metrics(s.set.size)
     let font = blood_font("OpenMonoKinky-Regular", m.font)
-    let bold = blood_font("OpenMono-Bold", m.font)
     let small = blood_font("OpenMonoKinky-Regular", m.font - 2.0)
-    let ground = color(GROUND)
     let ink = color(INK)
-    let dim = color(INK_DIM)
-    draw_ground(m.width, s.visible.to_f64() * m.row + PAD * 2.0)
+    let title_attrs = text_attrs(font, ink, 0)
+    let stamp_attrs = text_attrs(blood_font("OpenMono-Bold", m.font), color(GROUND), 0)
+    Foundation.put(stamp_attrs, Foundation.number_double(Foundation.number_class(), m.font * 0.04), ns("NSKern"))
+    let side_dim = text_attrs(small, color(INK_DIM), 1)
+    let side_ink = text_attrs(small, ink, 1)
     for i in s.top..(s.top + s.visible) {
         if i >= s.count { break }
+        let row = row_rect(m, i, s.top)
+        let y = row.y
+        if !AppKit.needs_to_draw(view, row) { continue }
         let it = s.items.read_at(i)
-        let y = PAD + (i - s.top).to_f64() * m.row
         let on = i == s.sel
         if it.icon.is_none() {
-            it.icon = keep(AppKit.app_icon(it.app))
+            it.icon = small_icon(it.app, m.icon)
             s.items.write_at(i, it)
         }
         let left = PAD * 2.0
@@ -194,9 +225,8 @@ pub fn draw(st: Ref) needs { Mac, std.Unsafe } {
         }
         let side = Foundation.uppercase(side)
         let main = if on { Foundation.uppercase(main) } else { main }
-        let main_attrs = text_attrs(if on { bold } else { font }, if on { ground } else { ink }, 0)
-        if on { Foundation.put(main_attrs, Foundation.number_double(Foundation.number_class(), m.font * 0.04), ns("NSKern")) }
-        let side_attrs = text_attrs(small, if on { ink } else { dim }, 1)
+        let main_attrs = if on { stamp_attrs } else { title_attrs }
+        let side_attrs = if on { side_ink } else { side_dim }
         let main_size = AppKit.text_size(main, main_attrs)
         let side_size = AppKit.text_size(side, side_attrs)
         let text_x = left + m.icon + PAD * 1.75

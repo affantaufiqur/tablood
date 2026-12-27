@@ -113,6 +113,11 @@ pub fn visible_rows(count: u64, screen_h: f64, row: f64) -> u64 {
     if count < fit { count } else { fit }
 }
 
+/// Where row `i` is in the panel when row `top` is the first one shown.
+pub fn row_rect(m: Metrics, i: u64, top: u64) -> Rect {
+    Rect { x: 0.0, y: PAD + (i - top).to_f64() * m.row, w: m.width, h: m.row }
+}
+
 /// The row under `y`, measured from the top of the panel.
 pub fn row_at(y: f64, top: u64, visible: u64, row: f64) -> Option<u64> {
     if y < PAD { return .None }

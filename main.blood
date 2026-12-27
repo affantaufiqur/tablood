@@ -12,6 +12,7 @@ priv extern service Callbacks {
     @c_symbol("tablood_relaunch") fn relaunch() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
     @c_symbol("tablood_pick") fn pick() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
     @c_symbol("tablood_menu") fn menu() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_trim") fn trim() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
     @c_symbol("tablood_draw") fn draw() -> std.ffi.CFn<fn(Obj, Obj) -> ()>
     @c_symbol("tablood_hover") fn hover() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
     @c_symbol("tablood_click") fn click() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
@@ -74,8 +75,14 @@ pub fn tablood_pick(this: Obj, cmd: Obj, item: Option<Obj>) { provide { Mac, std
 @c_fn("tablood_menu")
 pub fn tablood_menu(this: Obj, cmd: Obj, menu: Option<Obj>) { provide { Mac, std.Unsafe } { pooled() { if menu is .Some(m) { build_menu(state_of(this), m) } } } }
 
+/// Gives memory that the panel used back to macOS.
+@c_fn("tablood_trim")
+pub fn tablood_trim(this: Obj, cmd: Obj, arg: Option<Obj>) {
+    provide { Mac, std.Unsafe } { if !state_of(this).read().active { let _ = Runtime.give_back(0, 0) } }
+}
+
 @c_fn("tablood_draw")
-pub fn tablood_draw(this: Obj, cmd: Obj) { provide { Mac, std.Unsafe } { pooled() { draw(state_of(this)) } } }
+pub fn tablood_draw(this: Obj, cmd: Obj) { provide { Mac, std.Unsafe } { pooled() { draw(state_of(this), this) } } }
 
 @c_fn("tablood_hover")
 pub fn tablood_hover(this: Obj, cmd: Obj, event: Option<Obj>) {
@@ -126,6 +133,7 @@ priv fn controller_class() -> Obj needs { Mac, std.Unsafe, Callbacks } {
     method(cls, c"front:", Callbacks.front())
     method(cls, c"relaunch:", Callbacks.relaunch())
     method(cls, c"pick:", Callbacks.pick())
+    method(cls, c"trim:", Callbacks.trim())
     method(cls, c"menuNeedsUpdate:", Callbacks.menu())
     Runtime.class_register(cls)
     cls
@@ -195,6 +203,7 @@ priv fn start(st: Ref) needs { Mac, std.Unsafe, Callbacks } {
     // The first listing connects to the window server, which is slow. Do that before it matters.
     snapshot(st)
     clear_items(st)
+    later(st, c"trim:", 1.0)
 }
 
 pub fn main() {

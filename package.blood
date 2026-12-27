@@ -1,0 +1,12 @@
+/// `tablood`: a small macOS window switcher that lives in the menu bar.
+Package {
+    name: "tablood"
+    version: "0.1.0"
+    entry: "tablood.main"
+    toolchain: "0.0.23"
+    caps: []
+    ffi: Ffi {
+        symbols: ["*"]
+        macos: Link { frameworks: ["AppKit", "ApplicationServices", "ServiceManagement"] }
+    }
+}

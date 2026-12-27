@@ -1,0 +1,208 @@
+/// Starts Tablood, and holds the functions macOS calls back.
+namespace tablood
+
+priv extern service Callbacks {
+    @c_symbol("tablood_tap") fn tap() -> std.ffi.CFn<fn(u64, u32, Option<Obj>, Ref) -> Option<Obj>>
+    @c_symbol("tablood_fill") fn fill() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_show") fn show() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_commit") fn commit() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_access") fn access() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_changed") fn changed() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_front") fn front() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_relaunch") fn relaunch() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_pick") fn pick() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_menu") fn menu() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_draw") fn draw() -> std.ffi.CFn<fn(Obj, Obj) -> ()>
+    @c_symbol("tablood_hover") fn hover() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_click") fn click() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+    @c_symbol("tablood_yes") fn yes() -> std.ffi.CFn<fn(Obj, Obj) -> bool>
+}
+
+@c_fn("tablood_tap")
+pub fn tablood_tap(proxy: u64, kind: u32, event: Option<Obj>, st: Ref) -> Option<Obj> {
+    let swallow = false
+    provide { Mac, std.Unsafe } {
+        let pool = Runtime.pool_push()
+        swallow = on_event(st, kind, event)
+        Runtime.pool_pop(pool)
+    }
+    if swallow { .None } else { event }
+}
+
+@c_fn("tablood_fill")
+pub fn tablood_fill(this: Obj, cmd: Obj, arg: Option<Obj>) { provide { Mac, std.Unsafe } { pooled() { fill(state_of(this)) } } }
+
+@c_fn("tablood_show")
+pub fn tablood_show(this: Obj, cmd: Obj, arg: Option<Obj>) {
+    provide { Mac, std.Unsafe } {
+        pooled() {
+            let st = state_of(this)
+            if st.read().active { show_panel(st) }
+        }
+    }
+}
+
+@c_fn("tablood_commit")
+pub fn tablood_commit(this: Obj, cmd: Obj, arg: Option<Obj>) { provide { Mac, std.Unsafe } { pooled() { finish(state_of(this)) } } }
+
+@c_fn("tablood_access")
+pub fn tablood_access(this: Obj, cmd: Obj, arg: Option<Obj>) {
+    provide { Mac, std.Unsafe, Callbacks } { pooled() { sync_access(state_of(this), Callbacks.tap()) } }
+}
+
+/// The user changed an Accessibility permission.
+@c_fn("tablood_changed")
+pub fn tablood_changed(this: Obj, cmd: Obj, arg: Option<Obj>) {
+    provide { Mac, std.Unsafe, Callbacks } {
+        pooled() {
+            let st = state_of(this)
+            sync_access(st, Callbacks.tap())
+            later(st, c"relaunch:", 1.0)
+        }
+    }
+}
+
+@c_fn("tablood_front")
+pub fn tablood_front(this: Obj, cmd: Obj, arg: Option<Obj>) { provide { Mac, std.Unsafe } { pooled() { note_front(state_of(this)) } } }
+
+@c_fn("tablood_relaunch")
+pub fn tablood_relaunch(this: Obj, cmd: Obj, arg: Option<Obj>) { provide { Mac, std.Unsafe } { pooled() { relaunch(state_of(this)) } } }
+
+@c_fn("tablood_pick")
+pub fn tablood_pick(this: Obj, cmd: Obj, item: Option<Obj>) { provide { Mac, std.Unsafe } { pooled() { if item is .Some(it) { pick(state_of(this), AppKit.tag(it)) } } } }
+
+@c_fn("tablood_menu")
+pub fn tablood_menu(this: Obj, cmd: Obj, menu: Option<Obj>) { provide { Mac, std.Unsafe } { pooled() { if menu is .Some(m) { build_menu(state_of(this), m) } } } }
+
+@c_fn("tablood_draw")
+pub fn tablood_draw(this: Obj, cmd: Obj) { provide { Mac, std.Unsafe } { pooled() { draw(state_of(this)) } } }
+
+@c_fn("tablood_hover")
+pub fn tablood_hover(this: Obj, cmd: Obj, event: Option<Obj>) {
+    provide { Mac, std.Unsafe } {
+        pooled() {
+            let st = state_of(this)
+            if hit(st, this, event) is .Some(i) && i != st.read().sel { select(st, i) }
+        }
+    }
+}
+
+@c_fn("tablood_click")
+pub fn tablood_click(this: Obj, cmd: Obj, event: Option<Obj>) {
+    provide { Mac, std.Unsafe } {
+        pooled() {
+            let st = state_of(this)
+            if hit(st, this, event) is .Some(i) {
+                select(st, i)
+                commit(st)
+            }
+        }
+    }
+}
+
+/// `isFlipped` and `acceptsFirstMouse:`. Extra arguments are left out: only `self` and the selector
+/// are sure to be there.
+@c_fn("tablood_yes")
+pub fn tablood_yes(this: Obj, cmd: Obj) -> bool { true }
+
+/// A subclass of `parent` that holds a pointer to the state.
+priv fn new_class(parent: Obj, name: std.ffi.CStr) -> Obj needs { Mac, std.Unsafe } {
+    let cls = Runtime.class_new(parent, name, 0)
+    let _ = Runtime.class_ivar(cls, c"st", 8, 3, c"^v")
+    cls
+}
+
+priv fn method(cls: Obj, name: std.ffi.CStr, imp: std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>) needs { Mac, std.Unsafe } {
+    let _ = Runtime.class_method(cls, Runtime.sel(name), imp, c"v@:@")
+}
+
+priv fn controller_class() -> Obj needs { Mac, std.Unsafe, Callbacks } {
+    let cls = new_class(Foundation.object_class(), c"TabloodController")
+    method(cls, c"fill:", Callbacks.fill())
+    method(cls, c"show:", Callbacks.show())
+    method(cls, c"commit:", Callbacks.commit())
+    method(cls, c"access:", Callbacks.access())
+    method(cls, c"changed:", Callbacks.changed())
+    method(cls, c"front:", Callbacks.front())
+    method(cls, c"relaunch:", Callbacks.relaunch())
+    method(cls, c"pick:", Callbacks.pick())
+    method(cls, c"menuNeedsUpdate:", Callbacks.menu())
+    Runtime.class_register(cls)
+    cls
+}
+
+priv fn register_view() needs { Mac, std.Unsafe, Callbacks } {
+    let cls = new_class(AppKit.view_class(), c"TabloodView")
+    let _ = Runtime.class_draw(cls, Runtime.sel(c"drawRect:"), Callbacks.draw(), c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}")
+    method(cls, c"mouseMoved:", Callbacks.hover())
+    method(cls, c"mouseDown:", Callbacks.click())
+    let _ = Runtime.class_ask(cls, Runtime.sel(c"isFlipped"), Callbacks.yes(), c"B@:")
+    let _ = Runtime.class_ask(cls, Runtime.sel(c"acceptsFirstMouse:"), Callbacks.yes(), c"B@:@")
+    Runtime.class_register(cls)
+}
+
+priv fn new_state() -> Ref needs { Mac, std.Unsafe, Callbacks } {
+    register_view()
+    let st = Ref.new()
+    let controller = Foundation.new(controller_class())
+    let _ = Runtime.ivar_set(controller, c"st", st)
+    st.write(State {
+        items: std.ffi.MutPtr.from_raw<Item>(Runtime.calloc(MAX_ITEMS, std.mem.size_of<Item>()))
+        count: 0
+        sel: 0
+        top: 0
+        visible: 0
+        active: false
+        pending: false
+        apps: .None
+        next_app: 0
+        front: 0
+        previous: 0
+        controller
+        status: .None
+        panel: .None
+        taps: .None
+        set: load_settings()
+    })
+    st
+}
+
+priv fn start(st: Ref) needs { Mac, std.Unsafe, Callbacks } {
+    let s = st.read()
+    let status = Foundation.retain(AppKit.status_item(AppKit.status_bar(AppKit.status_bar_class()), -2.0))
+    s.status = .Some(status)
+    st.write(s)
+    let menu = Foundation.new(AppKit.menu_class())
+    AppKit.set_delegate(menu, s.controller)
+    AppKit.set_menu(status, menu)
+    Foundation.release(menu)
+    show_status(st)
+
+    note_front(st)
+    let apps = AppKit.workspace_center(AppKit.workspace(AppKit.workspace_class()))
+    Foundation.observe(apps, s.controller, Runtime.sel(c"front:"), ns("NSWorkspaceDidActivateApplicationNotification"), .None)
+
+    // macOS posts this when the user changes any app's Accessibility permission.
+    let center = Foundation.default_center(Foundation.distributed_class())
+    Foundation.observe(center, s.controller, Runtime.sel(c"changed:"), ns("com.apple.accessibility.api"), .None)
+    // A copy started by `relaunch` gets `-quiet 1`, so the user is not asked twice.
+    let ask = Foundation.defaults_int(Foundation.defaults(Foundation.defaults_class()), ns("quiet")) == 0
+    let options = fresh(Foundation.dict_class())
+    Foundation.put(options, Foundation.number_bool(Foundation.number_class(), ask), ns("AXTrustedCheckOptionPrompt"))
+    let _ = System.trusted_ask(options)
+    sync_access(st, Callbacks.tap())
+
+    // The first listing connects to the window server, which is slow. Do that before it matters.
+    snapshot(st)
+    clear_items(st)
+}
+
+pub fn main() {
+    provide { Mac, std.Unsafe, Callbacks } {
+        let app = AppKit.shared_app(AppKit.app_class())
+        // An accessory app has no Dock icon and never takes the focus.
+        let _ = AppKit.set_policy(app, 1)
+        pooled() { start(new_state()) }
+        AppKit.run(app)
+    }
+}

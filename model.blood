@@ -1,0 +1,149 @@
+/// The rules of the switcher, with no macOS calls: shortcuts, selection, scrolling and sizes.
+namespace tablood
+
+/// Virtual key codes. They name key positions, so they are the same on every layout.
+priv const KEY_RETURN: i64 = 36
+priv const KEY_TAB: i64 = 48
+priv const KEY_ESCAPE: i64 = 53
+priv const KEY_ENTER: i64 = 76
+priv const KEY_DOWN: i64 = 125
+priv const KEY_UP: i64 = 126
+
+/// `CGEventFlags` bits.
+pub const FLAG_SHIFT: u64 = 0x20000
+pub const FLAG_CONTROL: u64 = 0x40000
+pub const FLAG_OPTION: u64 = 0x80000
+pub const FLAG_COMMAND: u64 = 0x100000
+
+@derive(Copy, Eq, Show)
+pub enum Action {
+    Pass
+    Swallow
+    Next
+    Previous
+    Commit
+    Cancel
+}
+
+/// The modifier flag for a stored shortcut choice.
+pub fn shortcut_flag(choice: u32) -> u64 {
+    match choice {
+        1 => FLAG_COMMAND
+        2 => FLAG_CONTROL
+        _ => FLAG_OPTION
+    }
+}
+
+/// What a key press does. While the list is closed only the exact shortcut is taken, so
+/// Command-Option-Tab and others still reach the app in front.
+pub fn key_action(key: i64, flags: u64, held: u64, active: bool) -> Action {
+    let back = (flags & FLAG_SHIFT) != 0
+    if key == KEY_TAB {
+        let mods = flags & (FLAG_COMMAND | FLAG_OPTION | FLAG_CONTROL)
+        if !active && mods != held { return .Pass }
+        return if back { .Previous } else { .Next }
+    }
+    if !active { return .Pass }
+    if key == KEY_DOWN { return .Next }
+    if key == KEY_UP { return .Previous }
+    if key == KEY_RETURN || key == KEY_ENTER { return .Commit }
+    if key == KEY_ESCAPE { return .Cancel }
+    .Swallow
+}
+
+@derive(Copy, Eq, Show)
+pub enum Way {
+    Forward
+    Back
+}
+
+/// The next selected row, wrapping at both ends.
+pub fn step(sel: u64, count: u64, way: Way) -> u64 {
+    if count == 0 { return 0 }
+    if way is .Back { return if sel == 0 { count - 1 } else { sel - 1 } }
+    if sel + 1 >= count { 0 } else { sel + 1 }
+}
+
+/// The row selected when the list opens. Row 0 is normally the window in use, so the switch goes
+/// to row 1. If the app in front has no window in the list, row 0 is already the previous window.
+pub fn first_selection(count: u64, front_is_first: bool, way: Way) -> u64 {
+    if count == 0 { return 0 }
+    if way is .Back { return count - 1 }
+    if front_is_first && count > 1 { 1 } else { 0 }
+}
+
+/// The selection after row `gone` is removed, leaving `count` rows.
+pub fn selection_after_remove(sel: u64, gone: u64, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    let moved = if gone < sel { sel - 1 } else { sel }
+    if moved >= count { count - 1 } else { moved }
+}
+
+/// The first visible row that keeps `sel` on screen while scrolling as little as possible.
+pub fn scroll_top(top: u64, sel: u64, visible: u64, count: u64) -> u64 {
+    if visible == 0 || count <= visible { return 0 }
+    let last = count - visible
+    let t = if sel < top { sel } else if sel >= top + visible { sel + 1 - visible } else { top }
+    if t > last { last } else { t }
+}
+
+/// Sizes in points.
+@derive(Copy)
+pub struct Metrics {
+    pub width: f64
+    pub row: f64
+    pub icon: f64
+    pub font: f64
+}
+
+pub const PAD: f64 = 8.0
+
+pub fn metrics(size: u32) -> Metrics {
+    match size {
+        0 => Metrics { width: 480.0, row: 28.0, icon: 20.0, font: 11.0 }
+        2 => Metrics { width: 760.0, row: 48.0, icon: 36.0, font: 15.0 }
+        _ => Metrics { width: 620.0, row: 38.0, icon: 28.0, font: 13.0 }
+    }
+}
+
+/// How many rows fit in 80% of the screen height, and at least one.
+pub fn visible_rows(count: u64, screen_h: f64, row: f64) -> u64 {
+    let fit = ((screen_h * 0.8 - PAD * 2.0) / row).to_u64()
+    let fit = if fit == 0 { 1 } else { fit }
+    if count < fit { count } else { fit }
+}
+
+/// The row under `y`, measured from the top of the panel.
+pub fn row_at(y: f64, top: u64, visible: u64, row: f64) -> Option<u64> {
+    if y < PAD { return .None }
+    let i = ((y - PAD) / row).to_u64()
+    if i >= visible { .None } else { .Some(top + i) }
+}
+
+/// A fixed random-looking value from 0 to 1 for each `n`.
+priv fn noise(n: u64) -> f64 {
+    let k = n % 101
+    ((k * k * 37 + k * 61 + 11) % 101).to_f64() / 100.0
+}
+
+/// `noise` at `x`, sloping between whole numbers.
+priv fn slope(x: f64, seed: u64) -> f64 {
+    let n = x.to_u64()
+    let part = x - n.to_f64()
+    noise(seed + n) * (1.0 - part) + noise(seed + n + 1) * part
+}
+
+/// How far a stamp's edge is pushed in, from 0 to 1, at `x` points along it. Long waves carry short
+/// ones, like ink on rough paper. The same input gives the same edge, so a redraw never shakes.
+pub fn ink_edge(x: f64, seed: u64) -> f64 {
+    slope(x / 17.0, seed) * 0.6 + slope(x / 6.0, seed + 40) * 0.4
+}
+
+/// Seconds between the shortcut and the panel. A quick press switches without showing it.
+pub fn delay_seconds(choice: u32) -> f64 {
+    match choice {
+        0 => 0.0
+        2 => 0.25
+        _ => 0.1
+    }
+}

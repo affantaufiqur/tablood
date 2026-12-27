@@ -1,0 +1,122 @@
+/// Everything Tablood remembers. It lives in one C allocation, because macOS callbacks get a pointer
+/// to it. Read it, change it, and write it back before any call that can start another callback.
+namespace tablood
+
+/// One row. Its objects are retained.
+@derive(Copy)
+pub struct Item {
+    pub pid: i32
+    /// The window number, or 0 for an app row.
+    pub wid: u32
+    pub app: Obj
+    pub ax: Option<Obj>
+    pub title: Option<Obj>
+    pub icon: Option<Obj>
+    /// Minimized, or its app is hidden.
+    pub away: bool
+    /// Accessibility has answered for this row's app.
+    pub known: bool
+}
+
+@derive(Copy)
+pub struct Panel { pub window: Obj, pub view: Obj }
+
+/// The address of the one `State`, in the form macOS hands back to callbacks.
+@derive(Copy)
+@repr(transparent)
+pub struct Ref { priv raw: u64 }
+
+pub fn Ref.new() -> Ref needs { Mac, std.Unsafe } { Ref { raw: Runtime.calloc(1, std.mem.size_of<State>()) } }
+pub fn Ref.read(r: Ref) -> State needs { std.Unsafe } { std.ffi.MutPtr.from_raw<State>(r.raw).read() }
+pub fn Ref.write(r: Ref, s: State) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<State>(r.raw).write(s) }
+
+/// The two keyboard taps. They exist only while Tablood has the Accessibility permission.
+@derive(Copy)
+pub struct Taps { pub flags: Obj, pub keys: Obj }
+
+@derive(Copy)
+pub struct Settings {
+    pub shortcut: u32
+    pub per_app: u32
+    pub away: u32
+    pub windowless: u32
+    pub size: u32
+    pub delay: u32
+}
+
+@derive(Copy)
+pub struct State {
+    pub items: std.ffi.MutPtr<Item>
+    pub count: u64
+    pub sel: u64
+    pub top: u64
+    pub visible: u64
+    /// The shortcut is held and the list accepts keys.
+    pub active: bool
+    /// `commit:` is queued.
+    pub pending: bool
+    /// Running apps still to ask for windows, and the next one.
+    pub apps: Option<Obj>
+    pub next_app: u64
+    /// The app in front, and the one in front before it.
+    pub front: i32
+    pub previous: i32
+    pub controller: Obj
+    pub status: Option<Obj>
+    /// Set while the panel is on screen.
+    pub panel: Option<Panel>
+    pub taps: Option<Taps>
+    pub set: Settings
+}
+
+pub const MAX_ITEMS: u64 = 256
+
+priv const SETTING_KEYS: [str; 6] = ["shortcut", "perApp", "away", "windowless", "size", "delay"]
+
+/// A stored choice. Values are saved plus one, so a missing key (0) means the default.
+priv fn load_one(d: Obj, i: u64, fallback: u32) -> u32 needs { Mac, std.Unsafe } {
+    let v = Foundation.defaults_int(d, ns(SETTING_KEYS[i]))
+    if v < 1 || v > 3 { fallback } else { (v - 1).to_u32() }
+}
+
+pub fn load_settings() -> Settings needs { Mac, std.Unsafe } {
+    let d = Foundation.defaults(Foundation.defaults_class())
+    Settings {
+        shortcut: load_one(d, 0, 0)
+        per_app: load_one(d, 1, 0)
+        away: load_one(d, 2, 1)
+        windowless: load_one(d, 3, 1)
+        size: load_one(d, 4, 1)
+        delay: load_one(d, 5, 1)
+    }
+}
+
+/// Changes one setting, by its place in `SETTING_KEYS`, and saves it.
+pub fn save_setting(st: Ref, i: u64, v: u32) needs { Mac, std.Unsafe } {
+    let s = st.read()
+    match i {
+        0 => s.set.shortcut = v
+        1 => s.set.per_app = v
+        2 => s.set.away = v
+        3 => s.set.windowless = v
+        4 => s.set.size = v
+        _ => s.set.delay = v
+    }
+    st.write(s)
+    let d = Foundation.defaults(Foundation.defaults_class())
+    Foundation.defaults_set_int(d, v.to_i64() + 1, ns(SETTING_KEYS[i]))
+}
+
+/// The state behind one of Tablood's own Objective-C objects.
+pub fn state_of(this: Obj) -> Ref needs { Mac, std.Unsafe } {
+    let st = Ref { raw: 0 }
+    let _ = Runtime.ivar_get(this, c"st", mut st)
+    st
+}
+
+/// Queues `[controller name]` on the main run loop.
+pub fn later(st: Ref, name: std.ffi.CStr, delay: f64) needs { Mac, std.Unsafe } {
+    let modes = fresh(Foundation.array_class())
+    Foundation.add(modes, common_modes())
+    Foundation.perform(st.read().controller, Runtime.sel(name), .None, delay, modes)
+}

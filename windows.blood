@@ -1,0 +1,293 @@
+/// Finds windows and brings one to the front.
+///
+/// The window server lists on-screen windows front to back in one fast call, which is also the
+/// order they were last used in. Accessibility then adds titles and minimized windows, one app per
+/// run loop turn, so a slow app can't hold up the keyboard.
+namespace tablood
+
+/// Seconds to wait for one answer from an app that may be hung.
+priv const AX_TIMEOUT: f32 = 0.1
+
+priv const MIN_SIDE: f64 = 40.0
+
+priv fn push_item(st: Ref, item: Item) needs { Mac, std.Unsafe } {
+    let s = st.read()
+    if s.count >= MAX_ITEMS { return }
+    let _ = Foundation.retain(item.app)
+    let _ = keep(item.ax)
+    let _ = keep(item.title)
+    s.items.write_at(s.count, item)
+    s.count += 1
+    st.write(s)
+}
+
+priv fn drop_item(item: Item) needs { Mac, std.Unsafe } {
+    Foundation.release(item.app)
+    drop(item.ax)
+    drop(item.title)
+    drop(item.icon)
+}
+
+priv fn remove_item(st: Ref, i: u64) needs { Mac, std.Unsafe } {
+    let s = st.read()
+    drop_item(s.items.read_at(i))
+    for j in (i + 1)..s.count { s.items.write_at(j - 1, s.items.read_at(j)) }
+    s.count -= 1
+    s.sel = selection_after_remove(s.sel, i, s.count)
+    st.write(s)
+}
+
+/// Forgets every row, with its icon and Accessibility handle.
+pub fn clear_items(st: Ref) needs { Mac, std.Unsafe } {
+    let s = st.read()
+    for i in 0..s.count { drop_item(s.items.read_at(i)) }
+    drop(s.apps)
+    s.apps = .None
+    s.next_app = 0
+    s.count = 0
+    s.sel = 0
+    s.top = 0
+    st.write(s)
+}
+
+priv fn has_pid(s: State, pid: i32) -> bool needs { Mac, std.Unsafe } {
+    for i in 0..s.count {
+        if s.items.read_at(i).pid == pid { return true }
+    }
+    false
+}
+
+priv fn new_item(app: Obj, pid: i32, wid: u32) -> Item {
+    Item { pid, wid, app, ax: .None, title: .None, icon: .None, away: false, known: false }
+}
+
+priv fn number(d: Obj, key: Obj) -> f64 needs { Mac, std.Unsafe } {
+    if Foundation.get(d, key) is .Some(n) { Foundation.double(n) } else { 0.0 }
+}
+
+/// Lists the windows on screen, front first.
+pub fn snapshot(st: Ref) needs { Mac, std.Unsafe } {
+    clear_items(st)
+    let per_app = st.read().set.per_app == 1
+    // On screen only, without desktop elements.
+    let .Some(list) = System.windows(1 | 16, 0) else { return }
+    let k_layer = ns("kCGWindowLayer")
+    let k_pid = ns("kCGWindowOwnerPID")
+    let k_id = ns("kCGWindowNumber")
+    let k_alpha = ns("kCGWindowAlpha")
+    let k_bounds = ns("kCGWindowBounds")
+    let k_width = ns("Width")
+    let k_height = ns("Height")
+    for i in 0..Foundation.count(list) {
+        let w = Foundation.at(list, i)
+        if number(w, k_layer) != 0.0 || number(w, k_alpha) <= 0.0 { continue }
+        let .Some(b) = Foundation.get(w, k_bounds) else { continue }
+        if number(b, k_width) < MIN_SIDE || number(b, k_height) < MIN_SIDE { continue }
+        let pid = number(w, k_pid).to_i32()
+        if per_app && has_pid(st.read(), pid) { continue }
+        let .Some(app) = AppKit.app_for_pid(AppKit.running_class(), pid) else { continue }
+        // Policy 0 is an app with a Dock icon. Others draw overlays, such as window borders.
+        if AppKit.policy(app) != 0 { continue }
+        push_item(st, new_item(app, pid, number(w, k_id).to_u32()))
+    }
+    System.cf_release(list)
+}
+
+priv fn move_item(st: Ref, i: u64, to: u64) needs { Mac, std.Unsafe } {
+    let s = st.read()
+    let it = s.items.read_at(i)
+    for j in 0..(i - to) { s.items.write_at(i - j, s.items.read_at(i - j - 1)) }
+    s.items.write_at(to, it)
+}
+
+/// Moves the front app's first window to row 0: another app's floating window can be above it.
+/// Returns `false` if the front app has no window in the list.
+pub fn front_first(st: Ref) -> bool needs { Mac, std.Unsafe } {
+    let .Some(app) = AppKit.front_app(AppKit.workspace(AppKit.workspace_class())) else { return false }
+    let pid = AppKit.pid(app)
+    let s = st.read()
+    for i in 0..s.count {
+        if s.items.read_at(i).pid == pid {
+            move_item(st, i, 0)
+            return true
+        }
+    }
+    false
+}
+
+/// Puts the previously used app next in line when its windows are on another Space or in full
+/// screen, where the window server's list doesn't show them.
+pub fn add_previous(st: Ref, front_listed: bool) needs { Mac, std.Unsafe } {
+    let s = st.read()
+    if s.set.windowless == 0 || s.previous == 0 || s.count >= MAX_ITEMS || has_pid(s, s.previous) { return }
+    let .Some(app) = AppKit.app_for_pid(AppKit.running_class(), s.previous) else { return }
+    if AppKit.app_hidden(app) { return }
+    let it = new_item(app, s.previous, 0)
+    it.known = true
+    push_item(st, it)
+    move_item(st, s.count, if front_listed { 1 } else { 0 })
+}
+
+/// Remembers which app was in front before this one.
+pub fn note_front(st: Ref) needs { Mac, std.Unsafe } {
+    let .Some(app) = AppKit.front_app(AppKit.workspace(AppKit.workspace_class())) else { return }
+    let pid = AppKit.pid(app)
+    let s = st.read()
+    if pid == s.front || AppKit.policy(app) != 0 { return }
+    s.previous = s.front
+    s.front = pid
+    st.write(s)
+}
+
+priv fn ax_app(pid: i32) -> Obj needs { Mac, std.Unsafe } {
+    let e = Foundation.autorelease(System.ax_app(pid))
+    let _ = System.ax_timeout(e, AX_TIMEOUT)
+    e
+}
+
+/// The app's windows, or `None` if it did not answer.
+priv fn ax_windows(pid: i32) -> Option<Obj> needs { Mac, std.Unsafe } {
+    let out: Option<Obj> = .None
+    if System.ax_get(ax_app(pid), ns("AXWindows"), mut out) != 0 { return .None }
+    if out is .Some(list) { .Some(Foundation.autorelease(list)) } else { .None }
+}
+
+priv fn window_id(w: Obj) -> u32 needs { Mac, std.Unsafe } {
+    let id: u32 = 0
+    if System.ax_window_id(w, mut id) == 0 { id } else { 0 }
+}
+
+priv fn find_window(s: State, wid: u32) -> Option<u64> needs { Mac, std.Unsafe } {
+    for i in 0..s.count {
+        if s.items.read_at(i).wid == wid { return .Some(i) }
+    }
+    .None
+}
+
+/// Adds titles, minimized windows and windows on other Spaces for one app.
+priv fn ask_app(st: Ref, app: Obj, pid: i32) needs { Mac, std.Unsafe } {
+    let before = st.read()
+    for i in 0..before.count {
+        let it = before.items.read_at(i)
+        if it.pid == pid {
+            it.known = true
+            before.items.write_at(i, it)
+        }
+    }
+    let per_app = before.set.per_app == 1
+    let .Some(list) = ax_windows(pid) else { return }
+    let n = Foundation.count(list)
+    if n == 0 { return }
+    let names = fresh(Foundation.array_class())
+    Foundation.add(names, ns("AXTitle"))
+    Foundation.add(names, ns("AXSubrole"))
+    Foundation.add(names, ns("AXMinimized"))
+    let text = Foundation.string_class()
+    let hidden = AppKit.app_hidden(app)
+    for i in 0..n {
+        let w = Foundation.at(list, i)
+        let wid = window_id(w)
+        if wid == 0 { continue }
+        let _ = System.ax_timeout(w, AX_TIMEOUT)
+        let got: Option<Obj> = .None
+        if System.ax_get_many(w, names, 0, mut got) != 0 { continue }
+        let .Some(vals) = got else { continue }
+        let _ = Foundation.autorelease(vals)
+        // A missing attribute comes back as an error object, so check each kind.
+        let title = Foundation.at(vals, 0)
+        let title: Option<Obj> = if Foundation.is_kind(title, text) { .Some(title) } else { .None }
+        let s = st.read()
+        if find_window(s, wid) is .Some(at) {
+            let it = s.items.read_at(at)
+            drop(it.title)
+            drop(it.ax)
+            it.title = keep(title)
+            it.ax = keep(.Some(w))
+            s.items.write_at(at, it)
+            continue
+        }
+        if per_app { continue }
+        let role = Foundation.at(vals, 1)
+        if !Foundation.is_kind(role, text) { continue }
+        if !Foundation.string_eq(role, ns("AXStandardWindow")) && !Foundation.string_eq(role, ns("AXDialog")) { continue }
+        let mini = Foundation.at(vals, 2)
+        let away = hidden || (Foundation.is_kind(mini, Foundation.number_class()) && Foundation.boolean(mini))
+        if away && s.set.away == 0 { continue }
+        let it = new_item(app, pid, wid)
+        it.ax = .Some(w)
+        it.title = title
+        it.away = away
+        it.known = true
+        push_item(st, it)
+    }
+    // The window server also lists invisible helper windows. Accessibility doesn't.
+    let i: u64 = 0
+    while i < st.read().count {
+        let it = st.read().items.read_at(i)
+        if it.pid == pid && it.wid != 0 && it.ax.is_none() { remove_item(st, i) } else { i += 1 }
+    }
+}
+
+/// Asks the next app. Returns `false` when every app has been asked.
+pub fn fill_step(st: Ref) -> bool needs { Mac, std.Unsafe } {
+    let s = st.read()
+    for i in 0..s.count {
+        let it = s.items.read_at(i)
+        if !it.known {
+            ask_app(st, it.app, it.pid)
+            return true
+        }
+    }
+    if s.set.away == 0 && s.set.windowless == 0 { return false }
+    if s.apps.is_none() {
+        s.apps = keep(.Some(AppKit.running_apps(AppKit.workspace(AppKit.workspace_class()))))
+        st.write(s)
+    }
+    let .Some(apps) = s.apps else { return false }
+    for i in s.next_app..Foundation.count(apps) {
+        let app = Foundation.at(apps, i)
+        if AppKit.policy(app) != 0 { continue }
+        let pid = AppKit.pid(app)
+        if has_pid(s, pid) { continue }
+        s.next_app = i + 1
+        st.write(s)
+        ask_app(st, app, pid)
+        if s.set.windowless == 1 && !has_pid(st.read(), pid) {
+            let it = new_item(app, pid, 0)
+            it.known = true
+            push_item(st, it)
+        }
+        return true
+    }
+    s.next_app = Foundation.count(apps)
+    st.write(s)
+    false
+}
+
+/// The Accessibility handle for a row, looked up now if the fill had not reached it.
+priv fn handle_of(it: Item) -> Option<Obj> needs { Mac, std.Unsafe } {
+    if it.ax.is_some() || it.wid == 0 { return it.ax }
+    let .Some(list) = ax_windows(it.pid) else { return .None }
+    for i in 0..Foundation.count(list) {
+        let w = Foundation.at(list, i)
+        if window_id(w) == it.wid { return .Some(w) }
+    }
+    .None
+}
+
+/// Brings a row's window, or its app, to the front.
+pub fn focus(it: Item) needs { Mac, std.Unsafe } {
+    let yes = Foundation.number_bool(Foundation.number_class(), true)
+    let no = Foundation.number_bool(Foundation.number_class(), false)
+    if AppKit.app_hidden(it.app) { let _ = AppKit.app_unhide(it.app) }
+    let handle = handle_of(it)
+    if handle is .Some(w) {
+        if it.away { let _ = System.ax_set(w, ns("AXMinimized"), no) }
+        let _ = System.ax_set(w, ns("AXMain"), yes)
+        let _ = System.ax_do(w, ns("AXRaise"))
+    }
+    // AXFrontmost moves only the chosen window forward. `activate` is for apps that refuse it.
+    if System.ax_set(ax_app(it.pid), ns("AXFrontmost"), yes) != 0 || handle.is_none() {
+        let _ = AppKit.activate(it.app, 1)
+    }
+}

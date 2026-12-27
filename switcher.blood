@@ -1,0 +1,176 @@
+/// Opens, moves and closes the switcher, and owns the two keyboard taps.
+///
+/// One tap sees only modifier changes and is always on. The other sees key presses and is on only
+/// while the shortcut's modifier is held, so ordinary typing never passes through Tablood.
+namespace tablood
+
+priv const EVENT_KEY_DOWN: u32 = 10
+priv const EVENT_FLAGS: u32 = 12
+/// `kCGKeyboardEventKeycode`.
+priv const FIELD_KEY_CODE: u32 = 9
+
+priv fn open(st: Ref, way: Way) needs { Mac, std.Unsafe } {
+    if st.read().pending { finish(st) }
+    snapshot(st)
+    let first = front_first(st)
+    add_previous(st, first)
+    let s = st.read()
+    s.sel = first_selection(s.count, first, way)
+    s.active = true
+    st.write(s)
+    later(st, c"fill:", 0.0)
+    later(st, c"show:", delay_seconds(s.set.delay))
+}
+
+priv fn cancel(st: Ref) needs { Mac, std.Unsafe } {
+    let s = st.read()
+    s.active = false
+    s.pending = false
+    st.write(s)
+    Foundation.cancel_performs(Foundation.object_class(), s.controller)
+    hide_panel(st)
+    clear_items(st)
+}
+
+/// Stops taking keys and queues the switch, so the tap can return at once.
+pub fn commit(st: Ref) needs { Mac, std.Unsafe } {
+    let s = st.read()
+    if !s.active { return }
+    s.active = false
+    s.pending = true
+    st.write(s)
+    later(st, c"commit:", 0.0)
+}
+
+/// Hides the panel, then switches.
+pub fn finish(st: Ref) needs { Mac, std.Unsafe } {
+    let s = st.read()
+    if !s.pending { return }
+    if s.sel < s.count {
+        let it = s.items.read_at(s.sel)
+        hide_panel(st)
+        focus(it)
+    }
+    cancel(st)
+}
+
+/// One step of finding windows; queues itself until every app has answered.
+pub fn fill(st: Ref) needs { Mac, std.Unsafe } {
+    if !st.read().active { return }
+    let before = st.read().count
+    if !fill_step(st) { return }
+    let s = st.read()
+    if s.count == before { redraw(s) } else { layout(st) }
+    later(st, c"fill:", 0.0)
+}
+
+priv fn on_key(st: Ref, event: Obj) -> bool needs { Mac, std.Unsafe } {
+    let s = st.read()
+    let act = key_action(System.event_int(event, FIELD_KEY_CODE), System.event_flags(event), shortcut_flag(s.set.shortcut), s.active)
+    match act {
+        .Pass => return false
+        .Swallow => {}
+        .Next | .Previous => {
+            let way: Way = if act is .Previous { .Back } else { .Forward }
+            if s.active { select(st, step(s.sel, s.count, way)) } else { open(st, way) }
+        }
+        .Commit => commit(st)
+        .Cancel => cancel(st)
+    }
+    true
+}
+
+/// Turns a tap on or off only if that is a change. Every "off" sends Tablood a notice, and answering a
+/// notice with another "off" would never end.
+priv fn set_tap(tap: Obj, on: bool) needs { Mac, std.Unsafe } {
+    if System.tap_on(tap) != on { System.tap_enable(tap, on) }
+}
+
+/// Follows the shortcut's modifier: key presses matter only while it is down.
+priv fn on_flags(st: Ref, flags: u64) needs { Mac, std.Unsafe } {
+    let s = st.read()
+    let held = (flags & shortcut_flag(s.set.shortcut)) != 0
+    if s.taps is .Some(t) { set_tap(t.keys, held) }
+    if !held { commit(st) }
+}
+
+/// Handles one tapped event. Returns `true` if the app in front must not get it.
+pub fn on_event(st: Ref, kind: u32, event: Option<Obj>) -> bool needs { Mac, std.Unsafe } {
+    if event is .Some(e) {
+        if kind == EVENT_KEY_DOWN { return on_key(st, e) }
+        if kind == EVENT_FLAGS {
+            on_flags(st, System.event_flags(e))
+            return false
+        }
+    }
+    // A tap was turned off: by Tablood, or by macOS because it was too slow or a password field was in
+    // use. Make sure the right ones are on, and catch up with the keyboard.
+    let s = st.read()
+    if System.trusted() && s.taps is .Some(t) {
+        set_tap(t.flags, true)
+        on_flags(st, System.flags_now(0))
+    }
+    false
+}
+
+priv fn new_tap(st: Ref, kind: u32, cb: std.ffi.CFn<fn(u64, u32, Option<Obj>, Ref) -> Option<Obj>>) -> Option<Obj> needs { Mac, std.Unsafe } {
+    let one: u64 = 1
+    let .Some(tap) = System.tap_new(1, 0, 0, one << kind, cb, st) else { return .None }
+    let src = System.port_source(.None, tap, 0)
+    System.loop_add(System.main_loop(), src, common_modes())
+    System.cf_release(src)
+    .Some(tap)
+}
+
+priv fn drop_tap(tap: Obj) needs { Mac, std.Unsafe } {
+    System.tap_enable(tap, false)
+    System.port_invalidate(tap)
+    System.cf_release(tap)
+}
+
+/// Starts a new copy of Tablood and ends this one, if it still has no permission.
+///
+/// macOS reports a permission change slightly before it takes effect. A running app can then read
+/// the old answer and keep it for good. A new process always reads the current one.
+pub fn relaunch(st: Ref) needs { Mac, std.Unsafe } {
+    if st.read().taps.is_some() { return }
+    let args = fresh(Foundation.array_class())
+    Foundation.add(args, ns("-n"))
+    Foundation.add(args, Foundation.bundle_path(Foundation.main_bundle(Foundation.bundle_class())))
+    Foundation.add(args, ns("--args"))
+    Foundation.add(args, ns("-quiet"))
+    Foundation.add(args, ns("1"))
+    let _ = Foundation.launch(Foundation.task_class(), ns("/usr/bin/open"), args)
+    AppKit.terminate(AppKit.shared_app(AppKit.app_class()), .None)
+}
+
+/// Matches the taps to the Accessibility permission. Taps left on without it can stall the
+/// keyboard, so they are removed as soon as it goes away.
+pub fn sync_access(st: Ref, cb: std.ffi.CFn<fn(u64, u32, Option<Obj>, Ref) -> Option<Obj>>) needs { Mac, std.Unsafe } {
+    let s = st.read()
+    let had = s.taps.is_some()
+    if System.trusted() {
+        if s.taps.is_none() && new_tap(st, EVENT_KEY_DOWN, cb) is .Some(keys) {
+            System.tap_enable(keys, false)
+            if new_tap(st, EVENT_FLAGS, cb) is .Some(flags) {
+                s.taps = .Some(Taps { flags, keys })
+                st.write(s)
+            } else {
+                drop_tap(keys)
+            }
+        }
+    } else if s.taps is .Some(t) {
+        drop_tap(t.flags)
+        drop_tap(t.keys)
+        s.taps = .None
+        st.write(s)
+        cancel(st)
+    }
+    if st.read().taps.is_some() != had { show_status(st) }
+    // Look again soon while the permission is missing. Once it is there, Tablood sleeps.
+    if st.read().taps.is_none() {
+        let c = st.read().controller
+        Foundation.cancel_perform(Foundation.object_class(), c, Runtime.sel(c"access:"), .None)
+        later(st, c"access:", 2.0)
+    }
+}

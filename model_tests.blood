@@ -1,0 +1,71 @@
+namespace tablood
+
+test "only the exact shortcut opens the list" {
+    let opt = shortcut_flag(0)
+    assert key_action(48, FLAG_OPTION, opt, false) == Action.Next
+    assert key_action(48, FLAG_OPTION | FLAG_SHIFT, opt, false) == Action.Previous
+    assert key_action(48, FLAG_OPTION | FLAG_COMMAND, opt, false) == Action.Pass
+    assert key_action(48, 0, opt, false) == Action.Pass
+    assert key_action(0, FLAG_OPTION, opt, false) == Action.Pass
+    assert key_action(53, FLAG_OPTION, opt, false) == Action.Pass
+}
+
+test "an open list takes every key" {
+    let cmd = shortcut_flag(1)
+    assert key_action(125, FLAG_COMMAND, cmd, true) == Action.Next
+    assert key_action(126, FLAG_COMMAND, cmd, true) == Action.Previous
+    assert key_action(36, FLAG_COMMAND, cmd, true) == Action.Commit
+    assert key_action(53, FLAG_COMMAND, cmd, true) == Action.Cancel
+    assert key_action(12, FLAG_COMMAND, cmd, true) == Action.Swallow
+}
+
+test "stepping wraps, and back undoes next" (seed: u64, mut random: std.Tape) {
+    let count = random.pick(40) + 1
+    let sel = random.pick(count)
+    assert step(step(sel, count, .Forward), count, .Back) == sel
+    assert step(sel, count, .Forward) < count
+}
+
+test "an empty list never selects past its end" {
+    assert step(0, 0, .Forward) == 0 && step(0, 0, .Back) == 0
+    assert first_selection(0, true, .Back) == 0
+}
+
+test "the list opens on the previous window" {
+    assert first_selection(5, true, .Forward) == 1
+    assert first_selection(5, false, .Forward) == 0
+    assert first_selection(1, true, .Forward) == 0
+    assert first_selection(5, true, .Back) == 4
+}
+
+test "removing a row keeps the same window selected" {
+    assert selection_after_remove(3, 1, 4) == 2
+    assert selection_after_remove(1, 3, 4) == 1
+    assert selection_after_remove(3, 3, 3) == 2
+    assert selection_after_remove(0, 0, 0) == 0
+}
+
+test "scrolling keeps the selection visible and the list full" (seed: u64, mut random: std.Tape) {
+    let count = random.pick(60) + 1
+    let visible = random.pick(count) + 1
+    let sel = random.pick(count)
+    let top = scroll_top(random.pick(count), sel, visible, count)
+    assert top <= sel && sel < top + visible
+    assert top + visible <= count
+}
+
+test "rows fit the screen and map back from the pointer" {
+    let m = metrics(1)
+    assert visible_rows(3, 900.0, m.row) == 3
+    assert visible_rows(100, 900.0, m.row) == 18
+    assert visible_rows(5, 10.0, m.row) == 1
+    assert row_at(2.0, 0, 3, m.row) is .None
+    assert row_at(PAD + 1.0, 4, 3, m.row) == .Some(4)
+    assert row_at(PAD + m.row * 2.5, 4, 3, m.row) == .Some(6)
+    assert row_at(PAD + m.row * 3.5, 4, 3, m.row) is .None
+}
+
+test "a stamp's edge stays inside its block" (seed: u64, mut random: std.Tape) {
+    let edge = ink_edge(random.pick(10000).to_f64() / 7.0, random.pick(100))
+    assert edge >= 0.0 && edge <= 1.0
+}
